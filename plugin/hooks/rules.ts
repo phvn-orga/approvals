@@ -65,6 +65,7 @@ export const absolutePath = (path: string, cwd: string): string => {
 
 const linkFrom = (v: string, cwd: string): ApprovalLink | null => {
   const text = v.trim()
+  if (/\p{Cc}/u.test(text)) return null
   if (/^https?:\/\/\S+$/i.test(text)) return { kind: 'url', url: text }
   if (!text || /^[A-Za-z][\w+.-]+:/.test(text)) return null
   return { kind: 'file', path: absolutePath(text, cwd) }
@@ -94,7 +95,8 @@ type Fields = Pick<ApprovalRequest, 'action' | 'target' | 'reason' | 'ifRefused'
 /** A call of the tool that reads: a request to withdraw, one to update, or a new one (`id` null, every field there). */
 export type Call = { kind: 'withdraw'; id: number } | { kind: 'ask'; id: number | null; fields: Partial<Fields> }
 
-const oneLine = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '')
+// Without control characters: the engine refuses the whole row for one.
+const oneLine = (v: unknown) => (typeof v === 'string' ? v.replace(/[\s\p{Cc}]+/gu, ' ').trim() : '')
 
 /** The call as the tool takes it, or why it does not read, so that the agent sends it again. */
 export const callFrom = (input: unknown, cwd: string): Call | { error: string } => {
@@ -127,8 +129,8 @@ export const callFrom = (input: unknown, cwd: string): Call | { error: string } 
 const closedText = (r: ApprovalRequest) =>
   r.state === 'withdrawn' ? `Request ${r.id} was withdrawn.` : `Request ${r.id} is already ${r.state}: the answer reaches you as a prompt.`
 
-/** The requests after a call of the tool, and the one it was about; or why it changes nothing. */
-export const applyCall = (prev: readonly ApprovalRequest[], call: Call, now: number): { requests: ApprovalRequest[]; id: number } | { error: string } => {
+/** The requests after a call of the tool, and the one it was about; or why it changes nothing. `isCorrectionUnsent`: the agent has not read the correction yet, so its update does not answer it. */
+export const applyCall = (prev: readonly ApprovalRequest[], call: Call, now: number, isCorrectionUnsent = false): { requests: ApprovalRequest[]; id: number } | { error: string } => {
   if (call.kind === 'ask' && call.id === null) {
     const id = Math.max(0, ...prev.map(r => r.id)) + 1
     const requests: ApprovalRequest[] = [...prev, { ...(call.fields as Fields), id, state: 'pending', askedAt: now, updatedAt: now }]
@@ -142,7 +144,7 @@ export const applyCall = (prev: readonly ApprovalRequest[], call: Call, now: num
   const before = prev.find(r => r.id === call.id)
   if (!before) return { error: `No request has the id ${call.id}. Nothing was saved.` }
   if (!isOpen(before)) return { error: `${closedText(before)} Nothing was saved; for another action, make a new request.` }
-  const after: ApprovalRequest = call.kind === 'withdraw' ? { ...before, state: 'withdrawn', updatedAt: now } : { ...before, ...call.fields, state: 'pending', updatedAt: now }
+  const after: ApprovalRequest = call.kind === 'withdraw' ? { ...before, state: 'withdrawn', updatedAt: now } : { ...before, ...call.fields, state: isCorrectionUnsent ? before.state : 'pending', updatedAt: now }
   return { requests: prev.map(r => (r === before ? after : r)), id: before.id }
 }
 
@@ -262,6 +264,7 @@ export const typedFrom = (args: string): Typed | null | { error: string } => {
   const [, word = '', number = '', text = ''] = /^\s*(\S+)\s*#?(\d*)\s*([\s\S]*)$/.exec(args) ?? []
   const answer = ANSWERS.find(a => a === word.toLowerCase())
   if (!answer || !number) return { error: COMMAND_HELP }
+  if (answer !== 'correct' && text.trim()) return { error: `Nothing was sent: /approvals ${answer} takes the number alone. To ask for a change: /approvals correct ${number} <what to change>.` }
   if (answer === 'correct' && !text.trim()) return { error: `Say what to change: /approvals correct ${number} <what to change>.` }
   return { id: Number(number), answer, text: text.trim() }
 }

@@ -77,7 +77,7 @@ test('a new request that lacks a field is refused, saying which', () => {
   expect(error({ action: 'Publish', reason: 'just in case', links: 'notes.md' })).toBe(
     'Missing or invalid target, ifRefused, reason (one of decision, voice, exposure, loss, result), links (a list of file paths and http(s) URLs). Nothing was saved.',
   )
-  for (const links of [['javascript:alert(1)'], ['file:///etc/hosts'], [''], [3]]) expect(error(sent({ links }))).toContain('links')
+  for (const links of [['javascript:alert(1)'], ['file:///etc/hosts'], [''], [3], ['https://ci.example/\u001b[2J']]) expect(error(sent({ links }))).toContain('links')
   expect(error({ withdraw: true })).toContain('id')
   expect(error({ id: 'two' })).toContain('id')
   expect(error(sent({ links: undefined }))).toBeNull()
@@ -148,7 +148,8 @@ test('what follows /approvals reads as an answer or says how to give one', () =>
   expect(typedFrom('  ')).toBeNull()
   expect(typedFrom('approve 2')).toEqual({ id: 2, answer: 'approve', text: '' })
   expect(typedFrom('Correct #12 make it\nshorter ')).toEqual({ id: 12, answer: 'correct', text: 'make it\nshorter' })
-  for (const args of ['approve', 'yes 2', 'correct 2']) expect(typedFrom(args)).toHaveProperty('error')
+  // A remark on an approval or a refusal would be lost: it is told, not dropped.
+  for (const args of ['approve', 'yes 2', 'correct 2', 'approve 2 but not the tag', 'refuse 2 too early']) expect(typedFrom(args)).toHaveProperty('error')
 })
 
 test('the list as text says what is asked, why and what to read, for the open requests alone', () => {
@@ -316,6 +317,27 @@ test('a correction goes to the agent, and the request cannot be approved until i
   await b.unmount()
 })
 
+test('a control character in a request does not take the row away', async ($, on) => {
+  engine(on)
+  await start($)
+  await ask($, sent({ action: 'Publish\u001b[2J the notes', target: 'release\u0007 v1' }))
+  const b = await $.ui.mount(ROW)
+  expect(await b.find({ type: 'Button', key: 'approval-approve-1' } as any)).toBeDefined()
+  await b.unmount()
+})
+
+test('answering a request leaves open the correction typed for another', async ($, on) => {
+  engine(on)
+  await start($)
+  await ask($, sent())
+  await ask($, sent({ target: 'b' }))
+  const b = await $.ui.mount(ROW)
+  await b.press({ key: 'approval-correct-1' } as any)
+  await b.press({ key: 'approval-approve-2' } as any)
+  expect(await b.find({ type: 'Input' } as any)).toBeDefined()
+  await b.unmount()
+})
+
 test('an empty correction cancels it', async ($, on) => {
   const { at, submitted } = engine(on)
   await start($)
@@ -377,6 +399,7 @@ test('another mod answers through $.approvals, and is told when the request does
   expect(await answer({ id: 2, answer: 'approve' })).toBe('false')
   expect(await answer({ id: 1, answer: 'correct', text: ' ' })).toBe('false')
   expect(await answer({ id: 1, answer: 'approve', updatedAt: NOW - 1 })).toBe('false')
+  expect(await answer({ id: 1, answer: 'approved' })).toBe('false')
   expect(submitted).toEqual([])
   expect(await answer({ id: 1, answer: 'approve', updatedAt: at.requests[0]?.updatedAt })).toBe('true')
   expect(submitted).toMatchObject([{ asUser: true }])
@@ -430,6 +453,63 @@ test('an answer that waits for the running turn is saved as still waiting, in ca
   end()
   await clock.advance(1)
   expect(states(saved())).toEqual(['approved', 'pending'])
+})
+
+test('an update made before a correction reached the agent does not count as its answer', async ($, on) => {
+  const { at, clock, saved } = engine(on)
+  await start($)
+  await ask($, sent())
+  let end = () => {}
+  at.hold = new Promise(resolve => (end = resolve))
+  await command($, 'correct 1 shorter')
+  await ask($, { id: 1, target: 'release v2' })
+  expect(at.requests).toMatchObject([{ state: 'correcting', target: 'release v2' }])
+  expect(saved()).toMatchObject([{ state: 'pending', target: 'release v2' }])
+  end()
+  await clock.advance(1)
+  expect(states(saved())).toEqual(['correcting'])
+  await ask($, { id: 1 })
+  expect(states(at.requests)).toEqual(['pending'])
+})
+
+test('a request updated while its correction waited goes back to waiting when that one is refused', async ($, on) => {
+  const { at, clock } = engine(on)
+  await start($)
+  await ask($, sent())
+  let end = () => {}
+  at.hold = new Promise(resolve => (end = resolve))
+  at.refuse = () => ({ drop: 'a Stop stands' })
+  await command($, 'correct 1 shorter')
+  await ask($, { id: 1, target: 'release v2' })
+  end()
+  await clock.advance(1)
+  expect(at.requests).toMatchObject([{ state: 'pending', target: 'release v2' }])
+})
+
+test('two answers to one request, both refused, leave it as it was before the first', async ($, on) => {
+  const { at, clock } = engine(on)
+  await start($)
+  await ask($, sent())
+  let end = () => {}
+  at.hold = new Promise(resolve => (end = resolve))
+  at.refuse = () => ({ drop: 'a Stop stands' })
+  await command($, 'correct 1 shorter')
+  await command($, 'refuse 1')
+  end()
+  await clock.advance(1)
+  expect(states(at.requests)).toEqual(['pending'])
+})
+
+test('requests saved while the session changes conversation stay under their own', async ($, on) => {
+  const { at, store } = engine(on)
+  await start($)
+  await ask($, sent())
+  // The session is bound to another conversation, which the mod has not entered yet.
+  at.id = 's2'
+  await ask($, sent({ target: 'b' }))
+  expect(Object.keys(store)).toEqual(['requests:s1'])
+  await prompt($, 'something else')
+  expect(at.requests).toEqual([])
 })
 
 test('a note from Orca is tied to its request, which then waits for the update', async ($, on) => {

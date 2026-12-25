@@ -11,7 +11,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { KEEP_MS, TOOL, answerIn, answerPrompt, answered, applyCall, callFrom, isOpen, listText, nameOf, noteContext, requestFromSaved, requestsNoted, savedText, typedFrom } from './rules'
+import { ANSWERS, KEEP_MS, TOOL, answerIn, answerPrompt, answered, applyCall, callFrom, isOpen, listText, nameOf, noteContext, requestFromSaved, requestsNoted, savedText, typedFrom } from './rules'
 import { CORRECTION_INPUT, drawFolded, drawList } from './row'
 import type { ApprovalAnswer, ApprovalRequest, Approvals, ApprovalsView } from '../types'
 
@@ -37,20 +37,31 @@ const PERSON = ['composer', 'bridge', 'sdk']
 
 const PREFIX = 'requests:'
 
-// The answers whose prompt has not entered yet, by request: the request as it
-// was before. Saved so, a session that ends first finds it waiting again.
-const sending = new Map<number, ApprovalRequest>()
+// The last answer to each request whose prompt has not entered yet. The request
+// is saved as it was before: a session that ends first finds it waiting again.
+const sending = new Map<number, Taken>()
+
+// Moves on when the requests are replaced by another conversation's: an answer taken before is not settled on them.
+let visit = 0
+
+const isSame = (a: ApprovalRequest, b: ApprovalRequest) => a.id === b.id && a.state === b.state && a.updatedAt === b.updatedAt
 
 // Saves one after another, each of what the state holds when it runs: two at
 // once never leave the store with the earlier one's requests.
 let saving: Promise<void> = Promise.resolve()
 
-// A failed write costs the requests a resume, never the call under way.
+// They go under the conversation the state holds, which the session may have
+// left already. A failed write costs the requests a resume, never the call under way.
 async function save($: $) {
   const run = saving.then(async () => {
     try {
-      const requests = (await read($, requestsState)).map(r => sending.get(r.id) ?? r)
-      await $.store.set(`${PREFIX}${await $.session.id()}`, { requests, at: await $.clock.now() })
+      const id = await read($, conversationState)
+      if (id === null) return
+      const requests = (await read($, requestsState)).map(r => {
+        const taken = sending.get(r.id)
+        return taken && isSame(r, taken.after) ? taken.before : r
+      })
+      await $.store.set(`${PREFIX}${id}`, { requests, at: await $.clock.now() })
     } catch {}
   })
   saving = run
@@ -75,17 +86,24 @@ async function purge($: $) {
 
 // The conversation the session is in, entered when it is not the one the
 // state holds: with the requests saved under its id, none for a new one. A
-// branch or a rewind that carried rows goes on with the requests it had.
+// branch or a rewind that carried rows goes on with the requests it had. No
+// save runs meanwhile: it would put one conversation's requests under the other.
 async function enter($: $, isContinued = false) {
   const id = await $.session.id()
   if ((await read($, conversationState)) === id) return
-  if (!isContinued) {
-    const saved = await load($, id).catch(() => [])
-    sending.clear()
-    await update($, requestsState, () => saved)
-    await update($, viewState, () => VIEW)
-  }
-  await update($, conversationState, () => id)
+  const run = saving.then(async () => {
+    if ((await read($, conversationState)) === id) return
+    if (!isContinued) {
+      const saved = await load($, id).catch(() => [])
+      visit++
+      sending.clear()
+      await update($, requestsState, () => saved)
+      await update($, viewState, () => VIEW)
+    }
+    await update($, conversationState, () => id)
+  })
+  saving = run.catch(() => undefined)
+  await run
   if (isContinued) await save($)
 }
 
@@ -107,25 +125,35 @@ async function onTool($: $, input: unknown, agentId: string | undefined) {
   if (missing !== null) return { deny: `This file cannot be read: ${missing}. Nothing was saved.` }
   const now = await $.clock.now()
   let outcome: ReturnType<typeof applyCall> | undefined
+  let unsent: Taken | undefined
   await update($, requestsState, requests => {
     // Run again on a version miss: only the last run's outcome answers.
-    outcome = applyCall(requests, call, now)
+    const taken = call.kind === 'ask' && call.id !== null ? sending.get(call.id) : undefined
+    unsent = taken?.answer === 'correct' && requests.some(r => isSame(r, taken.after)) ? taken : undefined
+    outcome = applyCall(requests, call, now, unsent !== undefined)
     return 'error' in outcome ? requests : outcome.requests
   })
   if (outcome === undefined || 'error' in outcome) return { deny: outcome?.error ?? 'Nothing was saved.' }
+  // The update holds whether the correction's prompt enters or not.
+  const updated = outcome.requests.find(r => r.id === unsent?.after.id)
+  if (unsent && updated && call.kind === 'ask') {
+    unsent.before = { ...unsent.before, ...call.fields, updatedAt: now }
+    unsent.after = updated
+  }
   await save($)
   return { result: savedText(outcome.requests, outcome.id) }
 }
 
 // ---- Answering ----
 
-type Taken = { before: ApprovalRequest; after: ApprovalRequest; conversation: string | null; answer: ApprovalAnswer; text: string }
+type Taken = { before: ApprovalRequest; after: ApprovalRequest; visit: number; answer: ApprovalAnswer; text: string }
 
 type Given = { id: number; answer: ApprovalAnswer; text?: string; updatedAt?: number }
 
 // The answer put on its request, its prompt still to send; null when the request does not take it.
 async function take($: $, { id, answer, text = '', updatedAt }: Given): Promise<Taken | null> {
-  if (answer === 'correct' && !text.trim()) return null
+  // Another mod's call is not checked by its types.
+  if (!ANSWERS.includes(answer) || (answer === 'correct' && !text.trim())) return null
   const now = await $.clock.now()
   let pair: { before: ApprovalRequest; after: ApprovalRequest } | null = null
   await update($, requestsState, requests => {
@@ -136,8 +164,9 @@ async function take($: $, { id, answer, text = '', updatedAt }: Given): Promise<
   })
   const p = pair as { before: ApprovalRequest; after: ApprovalRequest } | null
   if (!p) return null
-  sending.set(id, p.before)
-  return { ...p, conversation: await read($, conversationState), answer, text }
+  const taken: Taken = { ...p, visit, answer, text }
+  sending.set(id, taken)
+  return taken
 }
 
 // The prompt waits for the running turn to end: sent into it, it would not
@@ -153,7 +182,7 @@ async function send($: $, taken: Taken, consent?: string): Promise<void> {
 
 // The engine refuses a prompt sent under a hook that the running turn waits on: it goes from a timer.
 function sendLater($: $, taken: Taken) {
-  $.clock.after(0, () => void send($, taken))
+  $.clock.after(0, () => void send($, taken).catch(() => undefined))
 }
 
 // Under a command's hook the engine takes a prompt only for the person's own
@@ -161,21 +190,26 @@ function sendLater($: $, taken: Taken) {
 // goes later, without their consent attached.
 async function sendFromCommand($: $, taken: Taken) {
   const prompt = answerPrompt(taken.before, taken.answer, taken.text)
+  let refusal: string | undefined
   try {
-    const r = await $.prompt.submit({ text: prompt, asUser: true, consent: 'Answered with /approvals' })
-    await settle($, taken, prompt, r.drop)
+    refusal = (await $.prompt.submit({ text: prompt, asUser: true, consent: 'Answered with /approvals' })).drop
   } catch {
-    sendLater($, taken)
+    return sendLater($, taken)
   }
+  await settle($, taken, prompt, refusal)
 }
 
 // The prompt entered, or was refused (another mod, a settings hook, a Stop):
 // the request then waits again, unless something changed it since.
-async function settle($: $, { before, after, conversation, text }: Taken, prompt: string, refusal: string | undefined) {
-  if ((await read($, conversationState)) !== conversation) return
-  if (sending.get(before.id) === before) sending.delete(before.id)
+async function settle($: $, taken: Taken, prompt: string, refusal: string | undefined) {
+  if (taken.visit !== visit) return
+  const { before, after, text } = taken
+  const last = sending.get(before.id)
+  if (last === taken) sending.delete(before.id)
   if (refusal !== undefined) {
-    await update($, requestsState, requests => requests.map(r => (r.id === after.id && r.state === after.state && r.updatedAt === after.updatedAt ? before : r)))
+    // A later answer still on its way goes back, if refused too, to what this one goes back to.
+    if (last && last !== taken && isSame(last.before, after)) last.before = before
+    await update($, requestsState, requests => requests.map(r => (isSame(r, after) ? before : r)))
   }
   await save($)
   // What refused it may have given the text back, in the prompt box or in its reason: the person has it then.
@@ -204,7 +238,7 @@ async function onCommand($: $, args: string): Promise<string> {
     return isWaiting ? `Request ${typed.id} waits for the correction to be made: it cannot be approved yet.` : `No request ${typed.id} is waiting.`
   }
   // Not awaited: the prompt enters once the command has answered.
-  void sendFromCommand($, taken)
+  void sendFromCommand($, taken).catch(() => undefined)
   return `${DONE[typed.answer]} ${nameOf(taken.before)}`
 }
 
@@ -244,9 +278,11 @@ async function openCorrection($: $, id: number, requestId: string) {
 }
 
 async function press($: $, given: Given) {
-  await closeCorrection($)
+  // The text typed for another request stays.
+  await update($, viewState, v => (v.correcting === given.id ? { ...v, correcting: null } : v))
   const taken = await take($, given)
   if (taken) await send($, taken, 'Answered a request for approval')
+  else if (given.text?.trim()) $.ui.log(`approvals: request ${given.id} changed meanwhile, the correction was not sent: ${given.text}`)
 }
 
 export const register: Register = on => {
