@@ -1,0 +1,7 @@
+{
+  "name": "approvals",
+  "version": "0.1.0",
+  "description": "Keeps the actions that wait for the person's approval in one list, answered one by one while the session goes on.",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
