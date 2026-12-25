@@ -229,7 +229,8 @@ const engine = (on: any, opts: { store?: Record<string, unknown>; files?: string
   const clock = mock.clock(on, { now: NOW })
   on('session.id', () => ({ value: at.id }) as any)
   on('session.cwd', () => ({ value: CWD }) as any)
-  on('fs.exists', (_: any, e: any) => (console.log('DIAG fs.exists', JSON.stringify(e.path), JSON.stringify(files)), { value: files.includes(e.path) }) as any)
+  // On Windows the engine puts these paths on the current drive (`D:\\work\\repo`) before it asks.
+  on('fs.exists', (_: any, e: any) => ({ value: files.includes(e.path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')) }) as any)
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', (_: any, e: any) => ({ value: { command: e.name } }) as any)
   on('tool.register', (_: any, e: any) => ({ value: { tool: `mcp__approvals__${e.name}` } }) as any)
