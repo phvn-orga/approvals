@@ -1,0 +1,11 @@
+{
+  "name": "approvals",
+  "owner": { "name": "phvn-orga" },
+  "plugins": [
+    {
+      "name": "approvals",
+      "source": "./plugin",
+      "description": "Keeps the actions that wait for the person's approval in one list, answered one by one while the session goes on."
+    }
+  ]
+}
