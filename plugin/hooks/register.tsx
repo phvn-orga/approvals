@@ -314,7 +314,7 @@ export const register: Register = on => {
     await enter($).catch(() => undefined)
     if (e.command !== undefined || !PERSON.includes(e.origin.kind)) return next(e)
     const noted = requestsNoted(await read($, requestsState), e.text, await $.session.cwd())
-    const r = await next(noted.length > 0 ? { ...e, context: [...(e.context ?? []), noteContext(noted)] } : e)
+    const r = await next(noted.length > 0 ? { ...e, context: [...(e.context ?? []), noteContext(noted, e.text)] } : e)
     if (r.drop === undefined) await afterPrompt($, e.text, noted).catch(() => undefined)
     return r
   })

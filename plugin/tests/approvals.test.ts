@@ -13,6 +13,7 @@ import {
   hrefOf,
   linkLabel,
   listText,
+  noteContext,
   notedIn,
   requestFromSaved,
   requestsNoted,
@@ -191,6 +192,22 @@ test('on Windows a note matches whatever its separators and case', () => {
   const list = [request(1, { links: [file('C:\\Work\\repo\\docs\\a.md')] })]
   for (const path of ['docs/a.md', 'docs\\A.md', 'c:/work/repo/docs/a.md']) expect(requestsNoted(list, markdownNote(path), 'C:\\Work\\repo')).toHaveLength(1)
   expect(requestsNoted(list, markdownNote('repo/docs/a.md'), 'C:\\Work\\repo\\sub')).toHaveLength(1)
+})
+
+test('a note on the copy of a linked file is tied as one on the file, and no other file of that name', () => {
+  const tied = (link: string, note: string, cwd = CWD) => requestsNoted([request(1, { links: [file(link)] })], markdownNote(note), cwd).length
+  expect(tied('/tmp/x/a b.md', '.drafts/copy-of/tmp/x/a b.md')).toBe(1)
+  expect(tied('/tmp/x/a.md', `${CWD}/.drafts/copy-of/tmp/x/a.md`)).toBe(1)
+  for (const path of ['.drafts/copy-of/C/Temp/a.md', '.drafts\\copy-of\\c\\temp\\A.md']) expect(tied('C:\\Temp\\a.md', path, 'C:\\Work\\repo')).toBe(1)
+  for (const path of ['.drafts/copy-of/tmp/y/a.md', '.drafts/copy-of/x/a.md', '.drafts/copy-of/a.md']) expect(tied('/tmp/x/a.md', path)).toBe(0)
+  // A link to the copy itself, from the workspace's folder and from one below it.
+  for (const cwd of [CWD, `${CWD}/sub`]) expect(tied(`${CWD}/.drafts/copy-of/tmp/x/a.md`, '.drafts/copy-of/tmp/x/a.md', cwd)).toBe(1)
+})
+
+test('the agent told of a note on a copy is sent to the original', () => {
+  const requests = [request(1, { links: [file('/tmp/x/a.md'), file('/tmp/x/b.md')] })]
+  expect(noteContext(requests, markdownNote('.drafts/copy-of/tmp/x/a.md'))).toContain('change the original, not the copy: /tmp/x/a.md.')
+  expect(noteContext(requests, markdownNote('/tmp/x/a.md'))).not.toContain('copy')
 })
 
 test('a note on a page is tied by its address, which Orca sends without query and fragment', () => {
