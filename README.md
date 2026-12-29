@@ -51,6 +51,8 @@ The `–` button folds the list to one line. An answer that is refused (by anoth
 
 In [Orca](https://github.com/stablyai/orca), a note you leave on a linked file or page and send to the agent is tied to its request, and counts as a correction. When several requests link to it, the agent is told of them all.
 
+Orca's editor opens only the files of a workspace. A note on a copy kept under `.drafts/copy-of/`, followed by the original's whole path, counts as one on the original: `.drafts/copy-of/tmp/a.md` for `/tmp/a.md`, `.drafts/copy-of/C/tmp/a.md` for `C:\tmp\a.md`. [orca-cockpit](https://github.com/phvn-orga/orca-cockpit) makes such a copy when it opens a Markdown file outside the workspace.
+
 ## Options
 
 None.

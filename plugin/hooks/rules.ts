@@ -221,9 +221,18 @@ const pathOf = (noted: string) => {
 // Compared with one separator, and without case where the system ignores it.
 const comparable = (path: string) => (isWindowsPath(path) ? path.replaceAll('\\', '/').toLowerCase() : path)
 
+/** The path of the file a note's is a copy of, its first `/` and a drive's colon left out; null when it is on no copy. */
+const copiedIn = (note: string) => /(?:^|[\\/])\.drafts[\\/]copy-of[\\/](.+)$/.exec(note)?.[1] ?? null
+
+/** Whether `copied`, as `copiedIn` gives it, is the file at `path`. */
+const isCopyOf = (copied: string, path: string) =>
+  isWindowsPath(path) ? comparable(path).replace(':', '') === copied.replaceAll('\\', '/').toLowerCase() : path === `/${copied.replaceAll('\\', '/')}`
+
 const isOnFile = (noted: string, path: string, isWithin: boolean, cwd: string) => {
   const note = pathOf(noted)
   if (comparable(absolutePath(note, cwd)) === comparable(path)) return true
+  const copied = copiedIn(note)
+  if (copied !== null) return isCopyOf(copied, path)
   if (!isWithin || note.startsWith('/') || isWindowsPath(note)) return false
   const tail = `/${note.replaceAll('\\', '/').replace(/^\.\//, '')}`
   return isWindowsPath(path) ? comparable(path).endsWith(tail.toLowerCase()) : path.endsWith(tail)

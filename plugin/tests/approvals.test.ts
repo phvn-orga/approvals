@@ -193,6 +193,16 @@ test('on Windows a note matches whatever its separators and case', () => {
   expect(requestsNoted(list, markdownNote('repo/docs/a.md'), 'C:\\Work\\repo\\sub')).toHaveLength(1)
 })
 
+test('a note on the copy of a linked file is tied as one on the file, and no other file of that name', () => {
+  const tied = (link: string, note: string, cwd = CWD) => requestsNoted([request(1, { links: [file(link)] })], markdownNote(note), cwd).length
+  expect(tied('/tmp/x/a b.md', '.drafts/copy-of/tmp/x/a b.md')).toBe(1)
+  expect(tied('/tmp/x/a.md', `${CWD}/.drafts/copy-of/tmp/x/a.md`)).toBe(1)
+  for (const path of ['.drafts/copy-of/C/Temp/a.md', '.drafts\\copy-of\\c\\temp\\A.md']) expect(tied('C:\\Temp\\a.md', path, 'C:\\Work\\repo')).toBe(1)
+  for (const path of ['.drafts/copy-of/tmp/y/a.md', '.drafts/copy-of/x/a.md', '.drafts/copy-of/a.md']) expect(tied('/tmp/x/a.md', path)).toBe(0)
+  // A link to the copy itself.
+  expect(tied(`${CWD}/.drafts/copy-of/tmp/x/a.md`, '.drafts/copy-of/tmp/x/a.md')).toBe(1)
+})
+
 test('a note on a page is tied by its address, which Orca sends without query and fragment', () => {
   const list = [request(1, { links: [page('https://ci.example/run/1/?tab=log#L3')] }), request(2, { links: [page('https://ci.example/run/2')] })]
   expect(requestsNoted(list, pageNote('https://ci.example/run/1'), CWD).map(r => r.id)).toEqual([1])
