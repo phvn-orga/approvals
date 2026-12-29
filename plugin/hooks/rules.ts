@@ -232,7 +232,7 @@ const isOnFile = (noted: string, path: string, isWithin: boolean, cwd: string) =
   const note = pathOf(noted)
   if (comparable(absolutePath(note, cwd)) === comparable(path)) return true
   const copied = copiedIn(note)
-  if (copied !== null) return isCopyOf(copied, path)
+  if (copied !== null && isCopyOf(copied, path)) return true
   if (!isWithin || note.startsWith('/') || isWindowsPath(note)) return false
   const tail = `/${note.replaceAll('\\', '/').replace(/^\.\//, '')}`
   return isWindowsPath(path) ? comparable(path).endsWith(tail.toLowerCase()) : path.endsWith(tail)
@@ -251,15 +251,24 @@ export const requestsNoted = (requests: readonly ApprovalRequest[], prompt: stri
   return open.filter(r => found.includes(r))
 }
 
+/** The linked files that the notes of a prompt are on a copy of. */
+const originalsNoted = (requests: readonly ApprovalRequest[], prompt: string): string[] => {
+  const copies = notedIn(prompt).flatMap(noted => copiedIn(pathOf(noted)) ?? [])
+  return [...new Set(requests.flatMap(r => r.links.flatMap(l => (l.kind === 'file' && copies.some(c => isCopyOf(c, l.path)) ? [l.path] : []))))]
+}
+
 /** What the agent reads beside a prompt whose notes are on what these requests link to. */
-export const noteContext = (requests: readonly ApprovalRequest[]): string =>
-  [
+export const noteContext = (requests: readonly ApprovalRequest[], prompt: string): string => {
+  const originals = originalsNoted(requests, prompt)
+  return [
     `The person left these notes on what you gave them to read for ${requests.map(nameOf).join(' ; ')}.`,
     requests.length > 1 ? 'Several requests link to it: when the notes do not say which one they are about, ask.' : '',
+    originals.length > 0 ? `A path under .drafts/copy-of/ is a copy made for reading: change the original, not the copy: ${originals.join(' , ')}.` : '',
     `They ask for a correction: make the change, then update the request with ${TOOL.name} and its id. It cannot be approved until you do.`,
   ]
     .filter(Boolean)
     .join(' ')
+}
 
 // ---- The command ----
 
